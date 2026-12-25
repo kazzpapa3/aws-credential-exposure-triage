@@ -122,7 +122,7 @@ auth_refresh() {
 # 再ログインの案内（終了コード 2 の前に表示する）
 auth_hint() {
   if [ -n "$SOURCE_PROFILE" ]; then
-    log "  プロファイル '$SOURCE_PROFILE' の認証情報を更新してください（例: aws sso login --profile $SOURCE_PROFILE）"
+    log "  プロファイル '$SOURCE_PROFILE' の認証情報を更新してください（例: aws sso login --profile ${SOURCE_PROFILE}）"
   elif [ "${AWS_EXECUTION_ENV:-}" = "CloudShell" ]; then
     log "  CloudShell のセッションが切れた可能性があります。ブラウザを再読み込みしてから実行し直してください"
   else

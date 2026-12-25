@@ -135,7 +135,7 @@ if [ -n "$ROLE_ARN" ] && [ -n "$ROLE_NAME" ]; then die 1 "--role-arn と --role-
 if [ -n "$ROLE_ARN" ]; then
   printf '%s' "$ROLE_ARN" | grep -Eq '^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+' || die 1 "--role-arn の形式が正しくありません: $ROLE_ARN"
   ra=$(printf '%s' "$ROLE_ARN" | awk -F: '{print $5}')
-  [ -z "$ACCOUNT_ID" ] || [ "$ACCOUNT_ID" = "$ra" ] || die 1 "アカウント ID（$ACCOUNT_ID）が --role-arn のアカウント（$ra）と一致しません"
+  [ -z "$ACCOUNT_ID" ] || [ "$ACCOUNT_ID" = "$ra" ] || die 1 "アカウント ID（${ACCOUNT_ID}）が --role-arn のアカウント（${ra}）と一致しません"
   ACCOUNT_ID="$ra"
 fi
 if [ -n "$ROLE_NAME" ] && [ -z "$ACCOUNT_ID" ]; then die 1 "--role-name を使う場合は、対象のアカウント ID を指定してください"; fi
@@ -193,7 +193,7 @@ T0=$(date +%s)
 auth_init
 if [ "${AWS_EXECUTION_ENV:-}" = "CloudShell" ]; then RUN_ENV="AWS CloudShell"; else RUN_ENV="ローカル端末など"; fi
 if [ "$AUTH_MODE" = assume ]; then AUTH_DISPLAY="AssumeRole"; else AUTH_DISPLAY="現在の認証情報"; fi
-log "フェーズ 0: 前提確認（認証方式: ${AUTH_DISPLAY}${SOURCE_PROFILE:+、プロファイル: $SOURCE_PROFILE}、実行環境: $RUN_ENV）"
+log "フェーズ 0: 前提確認（認証方式: ${AUTH_DISPLAY}${SOURCE_PROFILE:+、プロファイル: $SOURCE_PROFILE}、実行環境: ${RUN_ENV}）"
 if ! auth_check_login; then
   log "認証情報を確認できませんでした: $(printf '%s' "${AUTH_ERROR:-}" | head -n 2 | tr '\n' ' ')"
   auth_hint
@@ -201,14 +201,14 @@ if ! auth_check_login; then
 fi
 log "元の認証情報: $CALLER_ARN"
 if [ -n "$EXPECT_CALLER_ACCOUNT" ] && [ "$CALLER_ACCOUNT" != "$EXPECT_CALLER_ACCOUNT" ]; then
-  warn "元の認証情報のアカウント（$CALLER_ACCOUNT）が、--expect-caller-account（$EXPECT_CALLER_ACCOUNT）と異なります"
+  warn "元の認証情報のアカウント（${CALLER_ACCOUNT}）が、--expect-caller-account（${EXPECT_CALLER_ACCOUNT}）と異なります"
 fi
 
 if [ "$AUTH_MODE" = "assume" ]; then
   log "フェーズ 1: $(auth_role_arn) へ AssumeRole"
   auth_assume || { auth_hint; exit 2; }
   if ! aws sts get-caller-identity --output json 2>/dev/null | jq -e --arg a "$ACCOUNT_ID" '.Account == $a' >/dev/null; then
-    die 2 "AssumeRole 後のアカウントが、対象（$ACCOUNT_ID）と一致しません"
+    die 2 "AssumeRole 後のアカウントが、対象（${ACCOUNT_ID}）と一致しません"
   fi
   # 調査に使うロールの操作は「運用者」として表示する
   rn=$(auth_role_arn | sed 's#.*:role/##; s#.*/##')
@@ -218,7 +218,7 @@ else
   if [ -z "$ACCOUNT_ID" ]; then
     ACCOUNT_ID="$CALLER_ACCOUNT"
   elif [ "$ACCOUNT_ID" != "$CALLER_ACCOUNT" ]; then
-    die 1 "指定したアカウント（$ACCOUNT_ID）が、現在の認証情報のアカウント（$CALLER_ACCOUNT）と異なります。--role-name か --role-arn で AssumeRole してください"
+    die 1 "指定したアカウント（${ACCOUNT_ID}）が、現在の認証情報のアカウント（${CALLER_ACCOUNT}）と異なります。--role-name か --role-arn で AssumeRole してください"
   fi
   log "フェーズ 1: 現在の認証情報で、アカウント $ACCOUNT_ID を調べます（AssumeRole なし）"
   ROLE_DISPLAY="なし（現在の認証情報をそのまま使用）"
