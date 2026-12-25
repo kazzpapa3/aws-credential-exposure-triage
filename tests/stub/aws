@@ -7,7 +7,7 @@
 #   STUB_CREDREPORT 1 なら認証情報レポートを返す（既定: ReportNotPresent）
 #   STUB_LOG        指定時、呼び出しをこのファイルに追記する
 #   STUB_SCP_REGIONS 空白区切りのリージョン。そのリージョンへの呼び出しを、SCP による明示的な拒否として失敗させる
-#   STUB_USAGE_TRUNC 1 なら ReadOnly=false の検索で打ち切り（NextToken）を返す
+#   STUB_USAGE_TRUNC 1 なら ReadOnly=false の検索で常に打ち切りを返す。2 なら先頭 50 件の取得だけ打ち切り（見積もりの試験）
 import base64, datetime, json, os, sys
 
 args = sys.argv[1:]
@@ -333,6 +333,10 @@ if svc == "cloudtrail" and op == "lookup-events":
     elif ak == "ReadOnly" and av == "false":
         if region == "us-east-1":
             events = list(name_table(region, None).values())
+            if os.environ.get("STUB_USAGE_TRUNC") == "2" and opt("--max-items") == "50":
+                # 見積もりの試験: 先頭 50 件の中に 80 日前のイベントがあり、全体は上限に収まる見込み
+                events.append(ev("old-w", "CreateKeyPair", "user01", key_of(1), "203.0.113.50", region, mins=80 * 1440))
+                token = "more"
         if os.environ.get("STUB_USAGE_TRUNC") == "1":
             token = "more"
     elif ak == "EventName" and av:
