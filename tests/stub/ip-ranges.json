@@ -1,0 +1,1 @@
+{"prefixes":[{"ip_prefix":"3.112.0.0/14","region":"ap-northeast-1","service":"AMAZON"},{"ip_prefix":"3.112.0.0/14","region":"ap-northeast-1","service":"EC2"},{"ip_prefix":"3.112.5.0/24","region":"ap-northeast-1","service":"NAT"}],"ipv6_prefixes":[]}
