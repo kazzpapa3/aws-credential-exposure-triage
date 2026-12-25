@@ -11,6 +11,9 @@
 import base64, datetime, json, os, sys
 
 args = sys.argv[1:]
+# サービス名より前に置かれたグローバルオプション（--profile <名前>）を取り除く（実際の CLI と同じく、どちらの位置でも受け付ける）
+while len(args) >= 2 and args[0] == "--profile":
+    args = args[2:]
 if os.environ.get("STUB_LOG"):
     with open(os.environ["STUB_LOG"], "a") as f:
         f.write(" ".join(args) + "\n")
