@@ -11,7 +11,7 @@ AWS アカウントでアクセスキーの流出（Credential Exposure）や不
 
 レポートは事実を並べるだけです。リスクの判定や、第三者による利用かどうかの断定はしません。
 
-> English summary: A read-only bash toolkit for first-response triage of leaked or abused AWS access keys. It traces the exposed key across all enabled regions via CloudTrail event history, follows derived temporary credentials and federation (console) sessions, inventories IAM/compute/cost, and writes a factual Markdown report. Runs in AWS CloudShell or any shell with AWS CLI v2 and jq. The report is currently written in Japanese.
+> English: [README.en.md](README.en.md)
 
 ## クイックスタート
 
@@ -54,13 +54,37 @@ bin/triage.sh --profile security-audit --role-name IncidentTriageReadOnly \
 | 任意 | `curl`（AWS の公開 IP 範囲の取得に使います。なくても動きます）、`caffeinate`（macOS。あれば自動でスリープを防ぎます） |
 | ネットワーク | AWS API への接続。`ip-ranges.amazonaws.com` への HTTPS（なくても動きます） |
 | パーティション | 商用リージョン（`aws`）を前提にしています。中国リージョンと GovCloud は未対応です |
-| 権限 | 読み取り専用の権限。必要な操作の一覧と IAM ポリシーの例は [docs/permissions.md](docs/permissions.md) にあります |
+| 権限 | 読み取り専用の権限。[必要な権限](#必要な権限) を参照してください |
 
 あわせて、次の情報を手元に用意しておくと調査が早くなります。
 
 - 通知に記載されたアクセスキー ID（`AKIA` または `ASIA` で始まる 20 文字）
 - 対象アカウントの ID（AssumeRole で調べる場合）
 - 組織の拠点や VPN の送信元 IP の一覧（`--known-ips` で照合できます）
+
+## 必要な権限
+
+調査に使う認証情報（AssumeRole の場合は調査用のロール）に、次の API アクションの許可が必要です。すべて参照系で、変更系のアクションは使いません。
+
+| サービス | アクション | 用途 |
+|---|---|---|
+| STS | `sts:GetCallerIdentity` | 認証情報とアカウントの確認 |
+| IAM | `iam:GetAccountSummary`<br>`iam:GetCredentialReport`<br>`iam:ListUsers`<br>`iam:ListRoles`<br>`iam:ListAccessKeys`<br>`iam:GetAccessKeyLastUsed`<br>`iam:ListMFADevices`<br>`iam:GetLoginProfile`<br>`iam:ListAttachedUserPolicies`<br>`iam:ListUserPolicies`<br>`iam:ListGroupsForUser`<br>`iam:ListAttachedGroupPolicies`<br>`iam:ListGroupPolicies`<br>`iam:ListServiceSpecificCredentials` | ユーザー、アクセスキー、MFA、ログインプロファイル、権限、ロール、サービス固有の認証情報（Bedrock API キーなど）、生成済みの認証情報レポート |
+| CloudTrail | `cloudtrail:LookupEvents`<br>`cloudtrail:DescribeTrails`<br>`cloudtrail:GetTrailStatus` | イベント履歴の検索、証跡とロギングの状態 |
+| Cost Explorer | `ce:GetCostAndUsage` | 日次・リージョン別・サービス別・使用タイプ別のコスト |
+| GuardDuty | `guardduty:ListDetectors`<br>`guardduty:GetDetector`<br>`guardduty:ListFindings`<br>`guardduty:GetFindings` | 有効状態と検出結果 |
+| EC2 | `ec2:DescribeRegions`<br>`ec2:DescribeInstances`<br>`ec2:DescribeSpotInstanceRequests`<br>`ec2:DescribeSpotFleetRequests`<br>`ec2:DescribeKeyPairs`<br>`ec2:DescribeSecurityGroups`<br>`ec2:DescribeNetworkInterfaces`<br>`ec2:DescribeAddresses` | 有効リージョン、インスタンス、スポット、キーペア、全開放のセキュリティグループ、自アカウントの公開 IP |
+| ECS | `ecs:ListClusters`<br>`ecs:DescribeClusters` | クラスターと実行中のタスク数 |
+| EKS | `eks:ListClusters` | クラスター |
+| RDS | `rds:DescribeDBInstances` | DB インスタンス |
+| Lambda | `lambda:ListFunctions` | 関数 |
+| Lightsail | `lightsail:GetInstances` | インスタンス |
+| SageMaker | `sagemaker:ListNotebookInstances`<br>`sagemaker:ListTrainingJobs` | ノートブックと実行中の学習ジョブ |
+| Auto Scaling | `autoscaling:DescribeAutoScalingGroups` | Auto Scaling グループ |
+
+- AssumeRole で調べる場合は、元の認証情報に、調査用ロールに対する `sts:AssumeRole` の許可も必要です。
+- 手早く始める場合は、AWS 管理ポリシーの `ReadOnlyAccess` でおおむね足ります。上記のアクションだけに絞った IAM ポリシーは [docs/iam/triage-readonly-policy.json](docs/iam/triage-readonly-policy.json)、信頼ポリシーの例は [docs/permissions.md](docs/permissions.md) にあります。
+- 許可が足りない項目は「取得不可」としてレポートの 8 章に記録し、残りの調査を続けます（終了コード 3）。SCP や権限境界で拒否されている操作は、上記の許可があっても取得できません。
 
 ## 認証の方式
 
