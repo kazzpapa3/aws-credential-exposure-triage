@@ -88,6 +88,8 @@ status_add() {
 classify_error() {
   local f="$1"
   if grep -qE 'NoSuchEntity|ReportNotPresent|ReportExpired' "$f"; then echo NOTFOUND
+  # 認証情報の取得や通信の一時的な失敗（CloudShell のコンテナ認証情報の配布元が、並列の呼び出しで 500 を返すなど）
+  elif grep -qiE 'Error when retrieving credentials|Error retrieving metadata|Unable to locate credentials|Could not connect to the endpoint URL|Connection was closed before|Read timeout on endpoint|Connect timeout on endpoint' "$f"; then echo TRANSIENT
   elif grep -qiE 'ExpiredToken|token.*(has )?expired|Signature expired|RequestExpired' "$f"; then echo EXPIRED
   elif grep -qiE 'Throttl|Rate exceeded|RequestLimitExceeded|TooManyRequests|SlowDown' "$f"; then echo THROTTLED
   elif grep -qiE 'AccessDenied|UnauthorizedOperation|not authorized|AuthFailure|OptInRequired|UnrecognizedClient|InvalidClientTokenId' "$f"; then echo DENIED
@@ -112,12 +114,14 @@ aws_call() {
       return 0
     fi
     cls=$(classify_error "$errf")
-    if [ "$cls" = THROTTLED ] && [ "$attempt" -lt 5 ]; then
+    if { [ "$cls" = THROTTLED ] || [ "$cls" = TRANSIENT ]; } && [ "$attempt" -lt 5 ]; then
       sleep $((attempt * 2))
       continue
     fi
     break
   done
+  # 再試行しても解消しない一時的な失敗は、その他のエラーとして記録する
+  [ "$cls" != TRANSIENT ] || cls=ERROR
   AWS_CALL_STATUS="$cls"
   msg=$(head -n 3 "$errf" | tr '\t\n' '  ' | cut -c1-300)
   printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "${CUR_COLLECTOR:-?}" "${CUR_REGION:-?}" "$cls" "$*" >> "$WORK_DIR/calls.log"

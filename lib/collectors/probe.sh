@@ -15,7 +15,9 @@ collect_probe() {
     aws cloudtrail lookup-events --region "$region" --max-items 1 --output json >/dev/null 2>"$errf"
     rc=$?
     [ "$rc" -ne 0 ] || break
-    if [ "$(classify_error "$errf")" = THROTTLED ] && [ "$attempt" -lt 5 ]; then sleep $((attempt * 2)); continue; fi
+    case "$(classify_error "$errf")" in
+      THROTTLED|TRANSIENT) if [ "$attempt" -lt 5 ]; then sleep $((attempt * 2)); continue; fi ;;
+    esac
     # 拒否の理由が SCP の場合だけ除外する（ほかの失敗は、各収集項目で改めて記録させる）
     if grep -qiE 'AccessDenied|not authorized|UnauthorizedOperation' "$errf" && grep -qi 'service control polic' "$errf"; then
       res=SCP

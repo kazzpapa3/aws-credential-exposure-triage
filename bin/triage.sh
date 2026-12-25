@@ -5,7 +5,7 @@ set -u
 umask 077
 
 TRIAGE_NAME="aws-credential-exposure-triage"
-TRIAGE_VERSION="1.1.0"
+TRIAGE_VERSION="1.1.1"
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 
 # macOS では、実行中のスリープで署名が期限切れになるのを防ぐため、caffeinate の下で実行し直す
