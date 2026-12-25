@@ -44,12 +44,15 @@ _report_build() {
   local EV="$W/events_all.json" RC="$W/recent_all.json" IPS="$W/ipsrc.json" KEV="$W/key_events.json"
 
   # CloudTrail 結果の統合（イベント ID で重複排除）
-  cat "$W"/cloudtrail_iam/*.ndjson "$W"/cloudtrail_usage/*.named.ndjson 2>/dev/null | jq -s 'unique_by(.id)' > "$EV"
-  cat "$W"/cloudtrail_usage/*.recent.ndjson 2>/dev/null | jq -s 'unique_by(.id)' > "$RC"
-  cat "$W"/cloudtrail_key/*.ndjson 2>/dev/null | jq -s 'unique_by(.id)' > "$KEV"
-  cat "$W"/cloudtrail_user/*.ndjson 2>/dev/null | jq -s 'unique_by(.id)' > "$W/user_events.json"
-  cat "$W"/cloudtrail_bedrock/*.ndjson 2>/dev/null | jq -s 'unique_by(.id)' > "$W/bedrock_events.json"
-  cat "$W"/cloudtrail_fed/*.ndjson 2>/dev/null | jq -s 'unique_by(.id)' > "$W/fed_events.json"
+  # この調査ツール自身の呼び出し（User-Agent の app/aws-credential-exposure-triage）は、件数を数えたうえで集計から外す
+  cat "$W"/cloudtrail_*/*.ndjson 2>/dev/null | jq -s '[.[] | select(.self == true)] | unique_by(.id) | length' > "$W/self_count" || echo 0 > "$W/self_count"
+  SELF_EXCLUDED=$(cat "$W/self_count")
+  cat "$W"/cloudtrail_iam/*.ndjson "$W"/cloudtrail_usage/*.named.ndjson 2>/dev/null | jq -s 'map(select(.self != true)) | unique_by(.id)' > "$EV"
+  cat "$W"/cloudtrail_usage/*.recent.ndjson 2>/dev/null | jq -s 'map(select(.self != true)) | unique_by(.id)' > "$RC"
+  cat "$W"/cloudtrail_key/*.ndjson 2>/dev/null | jq -s 'map(select(.self != true)) | unique_by(.id)' > "$KEV"
+  cat "$W"/cloudtrail_user/*.ndjson 2>/dev/null | jq -s 'map(select(.self != true)) | unique_by(.id)' > "$W/user_events.json"
+  cat "$W"/cloudtrail_bedrock/*.ndjson 2>/dev/null | jq -s 'map(select(.self != true)) | unique_by(.id)' > "$W/bedrock_events.json"
+  cat "$W"/cloudtrail_fed/*.ndjson 2>/dev/null | jq -s 'map(select(.self != true)) | unique_by(.id)' > "$W/fed_events.json"
   jq -s 'add | unique_by(.id)' "$EV" "$RC" "$KEV" "$W/user_events.json" "$W/bedrock_events.json" "$W/fed_events.json" > "$IPS"
   jq -r '[.[].ip | select(. != null)] | unique[]' "$IPS" > "$W/ips_all.txt"
   awsip_annotate "$W/ips_all.txt"
@@ -114,7 +117,7 @@ _report_overview() {
 | 実行モード | $([ "${KEYS_ONLY:-0}" -eq 1 ] && echo 'キー起点の追跡のみ（--keys-only）' || echo '全項目') |
 | 指定されたキー ID | $([ -n "${EXPLICIT_KEYS:-}" ] && echo "$EXPLICIT_KEYS" | tr -s ' ' | sed 's/^ //; s/ $//; s/ /, /g' || echo '指定なし（アクティブな全キーを対象）') |
 | CloudTrail の遡り日数 | $DAYS 日 |
-| 調査対象リージョン数 | $nreg |
+| 調査対象リージョン数 | $nreg$([ -s "$WORK_DIR/regions_scp.txt" ] && echo "（SCP で拒否された $(wc -l < "$WORK_DIR/regions_scp.txt" | tr -d ' ') リージョンを除外。8.3 章）") |
 | 実行所要時間 | ${ELAPSED_SEC:-?} 秒（キー追跡の継続確認での待ち時間を含む） |
 
 このレポートは事実の一覧であり、リスクの判定は含みません。
@@ -357,9 +360,15 @@ _report_indicators() {
     v=$(jq -s -r --argjson now "$NOW_EPOCH" --argjson days "$DORMANT_DAYS" "$JQ_DEFS"'
       [.[] | . as $x
         | ([($x.PasswordLastUsed | ts)] + [$x.Keys[]? | (.LastUsedDate | ts)] | map(select(. != null)) | max) as $last
-        | select((($x.CreateDate | ts) <= ($now - $days*86400)) and ($last == null or $last <= ($now - $days*86400))) | .UserName]
+        | select((($x.CreateDate | ts) <= ($now - $days*86400)) and ($last == null or $last <= ($now - $days*86400))
+                 and (([$x.ServiceCreds[]? | select(.status == "Active")] | length) == 0)) | .UserName]
       | if length == 0 then "なし" else "\(length) 名（\(join(", "))）" end' "$US")
-    _row "休眠ユーザー（作成から ${DORMANT_DAYS} 日以上、ログイン・キー使用なし）" "$v" "作成から日が浅いユーザーは含めません"
+    _row "休眠ユーザー（作成から ${DORMANT_DAYS} 日以上、ログイン・キー使用なし）" "$v" "作成から日が浅いユーザーと、有効なサービス固有の認証情報（Bedrock API キーなど）を持つユーザーは含めません"
+
+    # サービス固有の認証情報（Bedrock API キーなど）
+    v=$(jq -s -r '[.[] | .UserName as $u | .ServiceCreds[]? | select(.status == "Active") | "\($u)（\(.svc | sub("\\.amazonaws\\.com$"; ""))）"]
+      | if length == 0 then "なし" else "\(length) 件（\(join(", "))）" end' "$US")
+    _row "有効なサービス固有の認証情報（Bedrock API キーなど）" "$v" "最終使用日時は取得できません。流出の対象になり得るため、用途を確認してください。3.1 章"
   else
     _row "IAM ユーザー関連の指標" "取得不可" "-"
   fi
@@ -393,10 +402,12 @@ _report_iam() {
   if _have "$US"; then
     echo "### 3.1 ユーザー"
     echo
-    echo "| ユーザー | 作成日 | 最終コンソールログイン | コンソール | MFA | アクティブキー数 |"
-    echo "|---|---|---|---|---|---|"
+    echo "「サービス固有の認証情報」は、Bedrock の長期 API キーなど、アクセスキーとは別の認証情報です。利用しても、最終コンソールログインやアクセスキーの最終使用には反映されません。"
+    echo
+    echo "| ユーザー | 作成日 | 最終コンソールログイン | コンソール | MFA | アクティブキー数 | サービス固有の認証情報 |"
+    echo "|---|---|---|---|---|---|---|"
     jq -s -r "$JQ_DEFS"'sort_by(.CreateDate | ts) | .[]
-      | "| \(.UserName) | \(.CreateDate | dstr) | \(.PasswordLastUsed | dstr) | \(if .HasLoginProfile == null then "不明" elif .HasLoginProfile then "あり" else "なし" end) | \(if .MfaCount == null then "不明" else (.MfaCount | tostring) end) | \([.Keys[]? | select(.Status == "Active")] | length) |"' "$US"
+      | "| \(.UserName) | \(.CreateDate | dstr) | \(.PasswordLastUsed | dstr) | \(if .HasLoginProfile == null then "不明" elif .HasLoginProfile then "あり" else "なし" end) | \(if .MfaCount == null then "不明" else (.MfaCount | tostring) end) | \([.Keys[]? | select(.Status == "Active")] | length) | \(if .ServiceCreds == null then "不明" elif (.ServiceCreds | length) == 0 then "-" else (.ServiceCreds | map("\(.svc | sub("\\.amazonaws\\.com$"; "")) \(.status)（作成 \(.created | dstr)）") | join(", ")) end) |"' "$US"
     echo
     echo "### 3.2 アクセスキー"
     echo
@@ -1002,11 +1013,35 @@ _report_coverage() {
   echo "### 8.1 取得に失敗・不完全だった項目"
   echo
   if awk -F'\t' '$4 != "OK"' "$W/status.tsv" | grep -q .; then
-    echo "| 収集項目 | リージョン | API | 状態 | メッセージ |"
-    echo "|---|---|---|---|---|"
-    awk -F'\t' '{printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5}' "$W/status.tsv" | sort -u
-    echo
-    echo "状態の意味: DENIED=権限不足、EXPIRED=認証切れ（再試行後も失敗）、THROTTLED=スロットリング、ERROR=その他、TRUNCATED=件数上限で打ち切り、SAMPLED=打ち切りのため、古い期間を窓に区切って一部だけ補完"
+    if awk -F'\t' '$4 != "OK" && $4 != "TRUNCATED" && $4 != "SAMPLED"' "$W/status.tsv" | grep -q .; then
+      echo "同じ理由の失敗は 1 行にまとめています。個々の呼び出しは \`status.tsv\` にあります。"
+      echo
+      echo "| 収集項目 | 状態 | 件数 | リージョン | API の例 | メッセージ（要約） |"
+      echo "|---|---|---|---|---|---|"
+      jq -R -s -r '
+        split("\n") | map(select(length > 0) | split("\t")
+          | {c:.[0], r:.[1], a:(.[2] | sub("[=:].*"; "")), s:.[3],
+             m:((.[4] // "") | gsub("arn:[^ ]+"; "<ARN>") | gsub("(AKIA|ASIA)[A-Z0-9]{16}"; "<キー>")
+                | sub("^ *aws: \\[ERROR\\]: "; "") | sub("^ *An error occurred "; "") | .[0:160])})
+        | map(select(.s != "OK" and .s != "TRUNCATED" and .s != "SAMPLED"))
+        | group_by([.c, .s, .m])
+        | map({c:.[0].c, s:.[0].s, m:.[0].m, n:length, r:(map(.r) | unique), a:(map(.a) | unique)})
+        | sort_by([.s, .c])[]
+        | "| \(.c) | \(.s) | \(.n) | \(.r | if length > 6 then (.[0:6] | join(", ")) + " ほか \(length - 6)" else join(", ") end) | \(.a | if length > 3 then (.[0:3] | join(", ")) + " ほか" else join(", ") end) | \(.m | gsub("\\|"; "/")) |"' "$W/status.tsv"
+      echo
+    else
+      echo "取得に失敗した項目はありませんでした。"
+      echo
+    fi
+    if awk -F'\t' '$4 == "TRUNCATED" || $4 == "SAMPLED"' "$W/status.tsv" | grep -q .; then
+      echo "**件数上限による打ち切りと補完**"
+      echo
+      echo "| 収集項目 | リージョン | API | 状態 | メッセージ |"
+      echo "|---|---|---|---|---|"
+      awk -F'\t' '$4 == "TRUNCATED" || $4 == "SAMPLED" {printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5}' "$W/status.tsv" | sort -u
+      echo
+    fi
+    echo "状態の意味: DENIED=権限不足（SCP や権限境界による拒否を含む）、EXPIRED=認証切れ（再試行後も失敗）、THROTTLED=スロットリング、ERROR=その他、TRUNCATED=件数上限で打ち切り、SAMPLED=打ち切りのため、古い期間を窓に区切って一部だけ補完"
   else
     echo "取得に失敗した項目はありませんでした。"
   fi
@@ -1016,6 +1051,7 @@ _report_coverage() {
   echo "- CloudTrail の検索は管理イベントのみで、最大 90 日です。データイベントは対象外です。"
   echo "- CloudTrail のイベント履歴（lookup-events）は、証跡の有無に関係なく、管理イベントを直近 90 日分記録しています。証跡がない場合に追えなくなるのは、90 日より前のイベントとデータイベントです。"
   echo "- IAM のグローバルイベントは us-east-1 の記録を参照しています。"
+  echo "- この調査ツール自身による API 呼び出し（User-Agent に \`app/aws-credential-exposure-triage\` を含むもの。以前の実行を含む）${SELF_EXCLUDED:-0} 件は、集計から除外しています。"
   echo "- 90 日より前に作成された Lambda などのリソースは、一覧 API が取得不可の場合、CloudTrail では把握できません。"
   echo "- 有効なリージョンのみを対象にしています。未オプトインのリージョンは除外しています。"
   echo "- キー起点の追跡は、キーとリージョンの組み合わせごとに ${KEY_MAX_EVENTS:-1000} 件で打ち切ります。打ち切りがあった場合は、それより古い期間を ${KEY_WINDOW_DAYS:-10} 日ごとの窓（最大 ${KEY_WINDOW_MAX:-9} 窓）に区切り、窓ごとに ${KEY_WINDOW_EVENTS:-200} 件までを補完しますが、全イベントは網羅しません（8.1 の TRUNCATED と SAMPLED を参照）。"
@@ -1026,9 +1062,17 @@ _report_coverage() {
   echo
   echo "### 8.3 対象外としたリージョン"
   echo
+  if _have "$W/regions_scp.txt"; then
+    echo "**SCP で拒否されたリージョン**（事前の確認で、SCP による明示的な拒否を受けたため調査していません。同じ SCP の対象となる主体は、これらのリージョンを使えません）"
+    echo
+    sed 's/^/- /' "$W/regions_scp.txt"
+    echo
+  fi
   if _have "$W/regions_excluded.txt"; then
+    echo "**未オプトインのリージョン**（このアカウントで有効になっていないため調査していません）"
+    echo
     sed 's/^/- /' "$W/regions_excluded.txt"
-  else
+  elif ! _have "$W/regions_scp.txt"; then
     echo "なし（またはリージョン一覧が取得できず、既定の 17 リージョンを使用）"
   fi
   echo
@@ -1049,6 +1093,7 @@ _report_questions() {
 9. 3.5 の外部アカウント・外部 IdP を信頼するロールは、管理者が把握している連携先ですか。
 10. （コストに Bedrock・Marketplace のトークン課金がある場合）直近 1〜2 週間に、Bedrock（他社製モデルを含む）の利用を始めましたか。誰が、どのリージョンで、何の目的で使っていますか。4.7 章の実行者とキーに心当たりはありますか。
 11. （GetFederationToken が見つかった場合）4.5.1 章のフェデレーショントークンの発行と、コンソールへのログインに心当たりはありますか。ヘッドレスブラウザの User-Agent や、AWS 以外の複数の IP からのログインは、組織の作業として説明できますか。
+12. 3.1 のサービス固有の認証情報（Bedrock の API キーなど）は、管理者が把握しており、現在も用途がありますか。コードやチャットなどに記載した覚えはありますか。
 
 EOF
 }

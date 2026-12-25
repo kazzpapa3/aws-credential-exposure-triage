@@ -36,7 +36,8 @@
         "iam:ListUserPolicies",
         "iam:ListGroupsForUser",
         "iam:ListAttachedGroupPolicies",
-        "iam:ListGroupPolicies"
+        "iam:ListGroupPolicies",
+        "iam:ListServiceSpecificCredentials"
       ],
       "Resource": "*"
     },

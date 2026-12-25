@@ -6,6 +6,8 @@
 #   STUB_NKEYS      IAM ユーザー（アクティブキー 1 本ずつ）の数（既定 12）
 #   STUB_CREDREPORT 1 なら認証情報レポートを返す（既定: ReportNotPresent）
 #   STUB_LOG        指定時、呼び出しをこのファイルに追記する
+#   STUB_SCP_REGIONS 空白区切りのリージョン。そのリージョンへの呼び出しを、SCP による明示的な拒否として失敗させる
+#   STUB_USAGE_TRUNC 1 なら ReadOnly=false の検索で打ち切り（NextToken）を返す
 import base64, datetime, json, os, sys
 
 args = sys.argv[1:]
@@ -38,11 +40,15 @@ NKEYS = int(os.environ.get("STUB_NKEYS", "12"))
 svc = args[0] if args else ""
 op = args[1] if len(args) > 1 else ""
 region = opt("--region", "us-east-1")
+if "--region" in args and region in os.environ.get("STUB_SCP_REGIONS", "").split() and svc not in ("iam", "sts", "ce"):
+    sys.stderr.write("\naws: [ERROR]: An error occurred (AccessDeniedException) when calling the %s operation: User: arn:aws:iam::111122223333:user/tester is not authorized to perform: %s:%s with an explicit deny in a service control policy: arn:aws:organizations::999999999999:policy/o-x/service_control_policy/p-x\n" % (op, svc, op))
+    sys.exit(254)
 
 def key_of(n):
     return "AKIATESTKEY%09d" % n
 
 USERS = ["user%02d" % n for n in range(1, NKEYS + 1)]
+BRUSER = "BedrockAPIKey-test"
 DERIVED = "ASIATEMPKEY000000001"[:20]
 NEWKEY = "AKIANEWKEY0000000001"[:20]
 XKEY = "ASIAXACCTKEY00000001"
@@ -189,9 +195,12 @@ if svc == "iam":
             {"RoleName": "AWSServiceRoleForX", "Path": "/aws-service-role/x/", "CreateDate": ago_off(300),
              "AssumeRolePolicyDocument": {"Statement": [{"Effect": "Allow", "Principal": {"Service": "x.amazonaws.com"}}]}}]})
     if op == "list-users":
-        out({"Users": [{"UserName": u, "CreateDate": ago_off(200 if i > 2 else 5), "PasswordLastUsed": ago_off(3)} for i, u in enumerate(USERS)]})
+        out({"Users": [{"UserName": u, "CreateDate": ago_off(200 if i > 2 else 5), "PasswordLastUsed": ago_off(3)} for i, u in enumerate(USERS)]
+            + [{"UserName": BRUSER, "CreateDate": ago_off(200)}]})
     if op == "list-access-keys":
         u = opt("--user-name")
+        if u == BRUSER:
+            out({"AccessKeyMetadata": []})
         n = USERS.index(u) + 1
         out({"AccessKeyMetadata": [{"UserName": u, "AccessKeyId": key_of(n), "Status": "Active", "CreateDate": ago_off(150)}]})
     if op == "get-access-key-last-used":
@@ -201,6 +210,12 @@ if svc == "iam":
             if 1 <= n <= NKEYS:
                 out({"UserName": USERS[n - 1], "AccessKeyLastUsed": {"LastUsedDate": ago_off(n), "ServiceName": "s3", "Region": "us-east-1"}})
         fail("NoSuchEntity", "The Access Key with id %s cannot be found." % kid)
+    if op == "list-service-specific-credentials":
+        u = opt("--user-name")
+        if u == BRUSER:
+            out({"ServiceSpecificCredentials": [{"UserName": u, "ServiceName": "bedrock.amazonaws.com", "Status": "Active",
+                                                 "ServiceSpecificCredentialId": "ACCATEST0000000000001", "CreateDate": ago_off(150)}]})
+        out({"ServiceSpecificCredentials": []})
     if op == "list-mfa-devices":
         out({"MFADevices": []})
     if op == "get-login-profile":
@@ -240,6 +255,29 @@ def ev(i, name, user, key, ip, rgn, req=None, resp=None, err=None, utype="IAMUse
         e["errorMessage"] = msg
     return {"EventId": i, "CloudTrailEvent": json.dumps(e)}
 
+def name_table(region, av):
+    doc = json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]})
+    trust = json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::999999999999:root"}, "Action": "sts:AssumeRole"}]})
+    table = {
+        "CreateAccessKey": ev("n1", av, "user01", key_of(1), "203.0.113.50", region, req={"userName": "user02"}, resp={"accessKey": {"accessKeyId": NEWKEY}}),
+        "PutRolePolicy": ev("n2", av, "user01", key_of(1), "203.0.113.50", region, req={"roleName": "ExtAcct", "policyName": "p", "policyDocument": doc}),
+        "UpdateAssumeRolePolicy": ev("n3", av, "user01", key_of(1), "203.0.113.50", region, req={"roleName": "ExtAcct", "policyDocument": trust}),
+        "CreateRole": ev("n11", av, "user01", key_of(1), "203.0.113.50", region,
+                         req={"roleName": "Backdoor", "assumeRolePolicyDocument": trust}),
+        "DeleteAccessKey": ev("n12", av, "user01", key_of(1), "203.0.113.50", region, req={"userName": "admin-user", "accessKeyId": "AKIADELETED000000001"}),
+        "AddUserToGroup": ev("n4", av, "user01", key_of(1), "203.0.113.50", region, req={"userName": "user05", "groupName": "admins"}),
+        "LeaveOrganization": ev("n5", av, None, None, "203.0.113.50", region, utype="Root"),
+        "GetSessionToken": ev("n6", av, "user01", key_of(1), "203.0.113.50", region, resp={"credentials": {"accessKeyId": DERIVED}}),
+        "StopLogging": ev("n7", av, "user01", key_of(1), "203.0.113.50", region, req={"name": "mgmt"}),
+        "RunInstances": ev("n8", av, "user01", key_of(1), "203.0.113.50", region, req={"instanceType": "p3.2xlarge"}),
+        "PutBucketAcl": ev("n9", av, "user01", key_of(1), "203.0.113.50", region, req={"bucketName": "b|x"}),
+        "ConsoleLogin": ev("n10", av, None, None, "203.0.113.50", region, utype="Root", resp={"ConsoleLogin": "Success"}),
+    }
+    # イベント名は表のキーに合わせる（ReadOnly=false の検索では av が空のため）
+    for k, v in table.items():
+        e = json.loads(v["CloudTrailEvent"]); e["eventName"] = k; v["CloudTrailEvent"] = json.dumps(e)
+    return table
+
 if svc == "cloudtrail" and op == "lookup-events":
     la = opt("--lookup-attributes", "")
     kv = dict(p.split("=", 1) for p in la.split(",", 1)) if la else {}
@@ -255,6 +293,8 @@ if svc == "cloudtrail" and op == "lookup-events":
                     ev("k1-c-%s" % region, "ListBuckets", "user01", av, "203.0.113.50", region, err="AccessDenied", mins=26,
                        msg="User: arn:aws:iam::111122223333:user/user01 is not authorized to perform: s3:ListAllMyBuckets with an explicit deny in a service control policy"),
                     ev("k1-d-%s" % region, "ListUsers", "user01", av, "198.51.100.7", region, ua="Boto3/1.0", mins=27),
+                    ev("k1-self-%s" % region, "LookupEvents", "user01", av, "192.0.2.250", region, mins=1,
+                       ua="aws-cli/2.30.0 md/awscrt#0.27 ua/2.1 os/linux#6 md/arch#x86_64 lang/python#3.13 md/pyimpl#CPython cfg/retry-mode#adaptive md/installer#exe md/distrib#x app/aws-credential-exposure-triage"),
                     ev("k1-g-%s" % region, "GetFederationToken", "user01", av, "198.51.100.169", region, req={"name": "fed-session-1"},
                        resp={"credentials": {"accessKeyId": "ASIAFEDKEY0000000001"}}, mins=24)]
                 token = "more"
@@ -290,25 +330,14 @@ if svc == "cloudtrail" and op == "lookup-events":
             events = [ev("u1-a", "ConsoleLogin", "user01", None, "198.51.100.77", region, resp={"ConsoleLogin": "Success"}, mins=15, ua="Mozilla/5.0"),
                       ev("u1-b", "ListUsers", "user01", None, "198.51.100.77", region, mins=14, ua="Mozilla/5.0"),
                       ev("u1-c", "ListUsers", "user01", key_of(1), "203.0.113.50", region, mins=13)]
+    elif ak == "ReadOnly" and av == "false":
+        if region == "us-east-1":
+            events = list(name_table(region, None).values())
+        if os.environ.get("STUB_USAGE_TRUNC") == "1":
+            token = "more"
     elif ak == "EventName" and av:
         if region == "us-east-1":
-            doc = json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]})
-            trust = json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::999999999999:root"}, "Action": "sts:AssumeRole"}]})
-            table = {
-                "CreateAccessKey": ev("n1", av, "user01", key_of(1), "203.0.113.50", region, req={"userName": "user02"}, resp={"accessKey": {"accessKeyId": NEWKEY}}),
-                "PutRolePolicy": ev("n2", av, "user01", key_of(1), "203.0.113.50", region, req={"roleName": "ExtAcct", "policyName": "p", "policyDocument": doc}),
-                "UpdateAssumeRolePolicy": ev("n3", av, "user01", key_of(1), "203.0.113.50", region, req={"roleName": "ExtAcct", "policyDocument": trust}),
-                "CreateRole": ev("n11", av, "user01", key_of(1), "203.0.113.50", region,
-                                 req={"roleName": "Backdoor", "assumeRolePolicyDocument": trust}),
-                "DeleteAccessKey": ev("n12", av, "user01", key_of(1), "203.0.113.50", region, req={"userName": "admin-user", "accessKeyId": "AKIADELETED000000001"}),
-                "AddUserToGroup": ev("n4", av, "user01", key_of(1), "203.0.113.50", region, req={"userName": "user05", "groupName": "admins"}),
-                "LeaveOrganization": ev("n5", av, None, None, "203.0.113.50", region, utype="Root"),
-                "GetSessionToken": ev("n6", av, "user01", key_of(1), "203.0.113.50", region, resp={"credentials": {"accessKeyId": DERIVED}}),
-                "StopLogging": ev("n7", av, "user01", key_of(1), "203.0.113.50", region, req={"name": "mgmt"}),
-                "RunInstances": ev("n8", av, "user01", key_of(1), "203.0.113.50", region, req={"instanceType": "p3.2xlarge"}),
-                "PutBucketAcl": ev("n9", av, "user01", key_of(1), "203.0.113.50", region, req={"bucketName": "b|x"}),
-                "ConsoleLogin": ev("n10", av, None, None, "203.0.113.50", region, utype="Root", resp={"ConsoleLogin": "Success"}),
-            }
+            table = name_table(region, av)
             if av in table:
                 events = [table[av]]
     elif not ak:

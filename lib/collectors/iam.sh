@@ -5,9 +5,10 @@
 #
 # users.ndjson の追加項目:
 #   Attached: [{n: ポリシー名, a: ARN}] / null（取得不可）、Inline: [ポリシー名] / null、Groups: [グループ名] / null
+#   ServiceCreds: [{svc, status, created, id, expires}] / null（サービス固有の認証情報。Bedrock の API キーなど）
 
 collect_iam() {
-  local d="$WORK_DIR/iam" u kf mf lf kid lu keys_tmp mfa login ujson af nf gf ap inl grp g
+  local d="$WORK_DIR/iam" u kf mf lf kid lu keys_tmp mfa login ujson af nf gf sf ap inl grp g sc
   mkdir -p "$d"
   : > "$d/users.ndjson"
   : > "$d/groups.ndjson"
@@ -19,7 +20,7 @@ collect_iam() {
 
   jq -r '.Users[].UserName' "$d/users.raw.json" > "$d/.usernames"
   kf="$d/.keys.json"; mf="$d/.mfa.json"; lf="$d/.login.json"; lu="$d/.lastused.json"
-  af="$d/.att.json"; nf="$d/.inl.json"; gf="$d/.grp.json"
+  af="$d/.att.json"; nf="$d/.inl.json"; gf="$d/.grp.json"; sf="$d/.svc.json"
   keys_tmp="$d/.keys.ndjson"
 
   while IFS= read -r u; do
@@ -68,10 +69,18 @@ collect_iam() {
       grp=$(jq -c '[.Groups[].GroupName]' "$gf")
     fi
 
+    # サービス固有の認証情報（Bedrock の長期 API キーなど）。アクセスキーとは別の認証情報で、
+    # パスワードやアクセスキーの最終使用日時には利用が反映されない
+    sc=null
+    if aws_call "svccred:$u" "$sf" iam list-service-specific-credentials --user-name "$u"; then
+      sc=$(jq -c '[.ServiceSpecificCredentials[]? | {svc:(.ServiceName // "-"), status:(.Status // "-"), created:(.CreateDate // null),
+                   id:(.ServiceSpecificCredentialId // "-"), expires:(.ExpirationDate // null)}]' "$sf")
+    fi
+
     ujson=$(jq -c --arg n "$u" '.Users[] | select(.UserName == $n)' "$d/users.raw.json")
     jq -c -n --argjson u "$ujson" --slurpfile keys "$keys_tmp" --argjson mfa "$mfa" --argjson login "$login" \
-      --argjson ap "$ap" --argjson inl "$inl" --argjson grp "$grp" \
-      '$u + {HasLoginProfile: $login, MfaCount: $mfa, Keys: $keys, Attached: $ap, Inline: $inl, Groups: $grp}' >> "$d/users.ndjson"
+      --argjson ap "$ap" --argjson inl "$inl" --argjson grp "$grp" --argjson sc "$sc" \
+      '$u + {HasLoginProfile: $login, MfaCount: $mfa, Keys: $keys, Attached: $ap, Inline: $inl, Groups: $grp, ServiceCreds: $sc}' >> "$d/users.ndjson"
   done < "$d/.usernames"
 
   # 所属ユーザーがいるグループのポリシー
@@ -88,7 +97,7 @@ collect_iam() {
     jq -c -n --arg g "$g" --argjson ap "$ap" --argjson inl "$inl" '{GroupName:$g, Attached:$ap, Inline:$inl}' >> "$d/groups.ndjson"
   done < "$d/.groupnames"
 
-  rm -f "$kf" "$mf" "$lf" "$lu" "$af" "$nf" "$gf" "$keys_tmp" "$d/.kids" "$d/.usernames" "$d/.groupnames"
+  rm -f "$kf" "$mf" "$lf" "$lu" "$af" "$nf" "$gf" "$sf" "$keys_tmp" "$d/.kids" "$d/.usernames" "$d/.groupnames"
 }
 
 # 認証情報レポートは「すでに生成済みのものを取得できた場合のみ」使う（generate は実行しない）。

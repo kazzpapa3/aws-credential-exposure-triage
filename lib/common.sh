@@ -31,6 +31,7 @@ def tgt: (((.p // {}) | to_entries | map("\(.key)=\(.value)") | join(" ")) as $a
 #  msg : エラーメッセージ（200 文字まで。明示的な拒否か、許可がないだけかの区別に使う）
 #  sess: FederatedUser・AssumedRole のセッション名（ARN の末尾。Username 属性で、そのセッションの操作を検索できる）
 #  nk  : 応答に含まれる新しいキー ID（CreateAccessKey の新キー、GetSessionToken / AssumeRole の一時キー）
+#  self: この調査ツール自身の呼び出し（User-Agent に app/aws-credential-exposure-triage を含む）
 #  doc : ポリシー文書の要約（信頼ポリシーの Principal、または Effect と Action）。先頭 140 文字まで
 CT_REDUCE='def pdoc: try (fromjson | [.Statement | (if type == "array" then . else [.] end)[]
       | (if .Principal != null then "P:\(.Principal | tostring)" else "\(.Effect // "") \(.Action // .NotAction | tostring)" end)]
@@ -45,6 +46,7 @@ CT_REDUCE='def pdoc: try (fromjson | [.Statement | (if type == "array" then . el
      err:$e.errorCode, msg:(($e.errorMessage // null) | if type == "string" then .[0:200] else null end), key:$e.userIdentity.accessKeyId,
      sess:(if (($e.userIdentity.type // "") | IN("FederatedUser", "AssumedRole")) then (($e.userIdentity.arn // "") | split("/") | last) else null end),
      login:($e.responseElements.ConsoleLogin // null),
+     self:(($e.userAgent // "") | test("app/aws-credential-exposure-triage")),
      p:($p | with_entries(.key as $k | select(((.value | type) == "string") and ((["userName","roleName","groupName","policyName","policyArn","accessKeyId","instanceType","bucketName","functionName","clusterName","status","detectorId","trailName","roleArn","modelId","name","identityName","emailIdentity","volumeId","snapshotId","imageId","instanceId","dBSnapshotIdentifier"] | index($k)) != null)))),
      nk:(try ($r.accessKey.accessKeyId // $r.credentials.accessKeyId // null) catch null),
      doc:(try (($p.policyDocument // $p.assumeRolePolicyDocument) | if type == "string" then pdoc else null end) catch null)}'

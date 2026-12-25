@@ -5,7 +5,7 @@ set -u
 umask 077
 
 TRIAGE_NAME="aws-credential-exposure-triage"
-TRIAGE_VERSION="1.0.0"
+TRIAGE_VERSION="1.1.0"
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 
 # macOS では、実行中のスリープで署名が期限切れになるのを防ぐため、caffeinate の下で実行し直す
@@ -36,6 +36,7 @@ EXPLICIT_KEYS=""
 KEYS_ONLY=0
 FORCE_BEDROCK=0
 KEY_BATCH=10
+KEY_BATCH_SET=0
 OPERATOR_PATTERN="${OPERATOR_PATTERN:-}"
 EXPECT_CALLER_ACCOUNT="${EXPECT_CALLER_ACCOUNT:-}"
 KEY_MAX_EVENTS="${KEY_MAX_EVENTS:-1000}"
@@ -101,7 +102,7 @@ while [ $# -gt 0 ]; do
     --known-ips)  need_arg $# "$1"; KNOWN_IPS_FILE="$2"; shift 2 ;;
     --access-key-id) need_arg $# "$1"
                   EXPLICIT_KEYS="$EXPLICIT_KEYS $(printf '%s' "$2" | tr ',' ' ')"; shift 2 ;;
-    --key-batch)  need_arg $# "$1"; KEY_BATCH="$2"; shift 2 ;;
+    --key-batch)  need_arg $# "$1"; KEY_BATCH="$2"; KEY_BATCH_SET=1; shift 2 ;;
     --keys-only)  KEYS_ONLY=1; shift ;;
     --bedrock)    FORCE_BEDROCK=1; shift ;;
     --raw)        SAVE_RAW=1; shift ;;
@@ -236,6 +237,11 @@ REPORT_FILE="$OUT_DIR/report.md"
 mkdir -p "$OUT_DIR" || die 1 "出力先を作成できません: $OUT_DIR"
 chmod 700 "$OUTPUT_BASE" "$OUT_DIR" 2>/dev/null
 
+if [ "$RUN_ENV" = "AWS CloudShell" ]; then
+  warn "CloudShell は、キーボードやマウスの操作がないと 20〜30 分ほどでセッションが終了し、実行中の処理も止まります。完了まで、ときどき矢印キーなどを押してください"
+  # 入力待ちの間にセッションが切れないよう、キー起点の追跡の継続確認をせず、全件を一度に追跡する
+  if [ "$KEY_BATCH_SET" -eq 0 ]; then KEY_BATCH=0; fi
+fi
 if [ "$RUN_ENV" = "AWS CloudShell" ] && [ "$CALLER_ACCOUNT" = "$ACCOUNT_ID" ]; then
   warn "調査対象のアカウント自身の CloudShell で実行しています。結果（IP・ユーザー名・キー ID を含む）は、このアカウントの CloudShell のホームに残ります。ダウンロードしたら削除することを勧めます"
 fi
@@ -262,6 +268,23 @@ run_tasks() {
   [ -s "$f" ] || return 0
   xargs -n 2 -P "$PARALLEL" "$ROOT_DIR/libexec/task.sh" < "$f" || true
 }
+
+# --- フェーズ 2b: SCP によるリージョン制限の確認 -------------------------------------
+log "フェーズ 2b: リージョンの利用可否の確認（SCP によるリージョン制限）"
+: > "$WORK_DIR/tasks_probe.txt"
+while IFS= read -r r; do printf 'probe %s\n' "$r" >> "$WORK_DIR/tasks_probe.txt"; done < "$WORK_DIR/regions.txt"
+run_tasks "$WORK_DIR/tasks_probe.txt"
+: > "$WORK_DIR/regions_scp.txt"
+while IFS= read -r r; do
+  [ "$(cat "$WORK_DIR/probe/$r" 2>/dev/null)" = SCP ] && echo "$r" >> "$WORK_DIR/regions_scp.txt"
+done < "$WORK_DIR/regions.txt"
+if [ -s "$WORK_DIR/regions_scp.txt" ]; then
+  grep -vxF -f "$WORK_DIR/regions_scp.txt" "$WORK_DIR/regions.txt" > "$WORK_DIR/regions.new" || true
+  mv "$WORK_DIR/regions.new" "$WORK_DIR/regions.txt"
+  NREG=$(wc -l < "$WORK_DIR/regions.txt" | tr -d ' ')
+  log "SCP で拒否されたため除外したリージョン: $(wc -l < "$WORK_DIR/regions_scp.txt" | tr -d ' ') 件。調査対象: ${NREG} 件"
+  [ "$NREG" -gt 0 ] || warn "すべてのリージョンが SCP で拒否されました。リージョン別の調査はできません"
+fi
 
 if [ "$KEYS_ONLY" -eq 0 ]; then
   log "フェーズ 3: グローバル項目の収集（IAM / コスト / IAM 系 CloudTrail）"

@@ -28,7 +28,8 @@ bin/triage.sh --access-key-id AKIAXXXXXXXXXXXXXXXX
 - 認証情報は CloudShell のものをそのまま使います（AssumeRole は不要です）。アカウント ID は省略できます。
 - 結果は `output/<アカウント ID>_<日時>/report.md` にできます。[アクション] > [ファイルのダウンロード] で取得してください。
 - 結果は、そのアカウントの CloudShell のホームディレクトリに残ります。侵害が疑われるアカウントに調査結果を置きたくない場合は、ダウンロード後に削除するか、別のアカウントから AssumeRole で調べてください（下記）。
-- CloudShell は、操作がない状態が続くとセッションが切れます。所要時間は、リージョン数と利用量によりますが 10 分前後です。実行中はタブを開いたままにしてください。
+- CloudShell は、キーボードやマウスの操作が 20〜30 分ほどないとセッションが終了し、実行中の処理も止まります（実行中のコマンドは操作に数えられません）。完了まで、ときどき矢印キーなどを押してください。
+- CloudShell では、途中で入力を待たないよう、キー起点の追跡を全件まとめて実行します（`--key-batch` を指定した場合はそれに従います）。
 
 ### 手元の端末で使う
 
@@ -107,8 +108,9 @@ bin/triage.sh --profile security-audit --role-name IncidentTriageReadOnly \
 | `REFRESH_MARGIN` | 600 | AssumeRole の認証情報の残りがこの秒数を下回ったら取り直す |
 | `AWSIP_URL` | AWS 公開の `ip-ranges.json` | IP 範囲の取得元（テストでは `file://` を指定） |
 | `TRIAGE_NO_CAFFEINATE` | なし | 1 にすると、macOS で `caffeinate` を使いません |
+| `USAGE_WRITE_MAX` | 2000 | 利用系の検索で、変更系のイベントをまとめて取得する上限（件）。超えたリージョンはイベント名ごとに検索します |
 
-このスクリプトによる API 呼び出しは、対応する AWS CLI であれば、CloudTrail の User-Agent に `app/aws-credential-exposure-triage` が付きます（`AWS_SDK_UA_APP_ID`）。調査そのものの操作を、あとから見分けるのに使えます。
+このスクリプトによる API 呼び出しは、対応する AWS CLI であれば、CloudTrail の User-Agent に `app/aws-credential-exposure-triage` が付きます（`AWS_SDK_UA_APP_ID`）。レポートでは、この印がある呼び出し（以前の実行を含む）を集計から外し、件数を 8.2 章に記載します。
 
 ### 終了コード
 
@@ -119,13 +121,14 @@ bin/triage.sh --profile security-audit --role-name IncidentTriageReadOnly \
 | 2 | 認証に失敗 |
 | 3 | 完了したが、一部が取得不可、またはレポート生成中にエラーがあった |
 
-件数上限による打ち切り（TRUNCATED）と、補完取得（SAMPLED）は、取得不可には数えません。
+件数上限による打ち切り（TRUNCATED）、補完取得（SAMPLED）、SCP で拒否されたリージョンは、取得不可には数えません。
 
 ## 調査の流れ
 
 | フェーズ | 内容 |
 |---|---|
 | 0〜2 | 認証の確認、（必要なら）AssumeRole、有効リージョンの列挙（未オプトインは除外） |
+| 2b | 各リージョンを 1 回だけ試し、SCP で拒否されたリージョンを調査対象から除外 |
 | 3 | IAM（ユーザー、キー、権限、ロール）、Cost Explorer、IAM 系・アカウント系の CloudTrail |
 | 4 | リージョンごとに、利用系 CloudTrail、リソースの棚卸し、GuardDuty、CloudTrail の証跡 |
 | 4c | コストに Bedrock・Marketplace のトークン課金があれば、Bedrock の呼び出し元を検索 |
@@ -179,10 +182,12 @@ bin/triage.sh --profile security-audit --role-name IncidentTriageReadOnly \
 - **【ヘッドレス】**: User-Agent が HeadlessChrome などのヘッドレスブラウザのものです。
 - **（運用者）**: AssumeRole に使ったロール、または `--operator-pattern` に一致する主体の操作です。
 - **TRUNCATED / SAMPLED**: 件数上限で打ち切ったものと、古い期間を窓に区切って一部だけ補完したものです。「取得できた最古」より前は、全イベントを網羅していません。
+- **サービス固有の認証情報**: Bedrock の長期 API キーなど、アクセスキーとは別の認証情報です。利用しても最終使用日時に反映されないため、休眠ユーザーの判定から外しています。
 - **AccessDenied 系**: 権限の探索のほか、SCP、権限境界、MFA を必須にするポリシーによる明示的な拒否でも増えます。各キーの「エラーの内訳」のメッセージで区別してください。
 
 ## 注意と制約
 
+- SCP でリージョンを制限している場合、拒否されたリージョンは調査せず、8.3 章に一覧を載せます。取得不可には数えません。
 - 読み取り専用です。キーの無効化、リソースの変更、S3 のオブジェクトの取得は行いません。認証情報レポートの生成（`generate-credential-report`）もしません。
 - CloudTrail の検索は、管理イベントの直近 90 日分です。データイベント（S3 のオブジェクト操作など）と、90 日より前のイベントは追えません。証跡がなくても、イベント履歴から 90 日分は検索できます。
 - キー・リージョンごとに 1000 件で打ち切るため、常時使われるキーでは、古い時期が欠けることがあります（補完は一部のみ）。
