@@ -108,7 +108,7 @@ bin/triage.sh --profile security-audit --role-name IncidentTriageReadOnly \
 | `REFRESH_MARGIN` | 600 | AssumeRole の認証情報の残りがこの秒数を下回ったら取り直す |
 | `AWSIP_URL` | AWS 公開の `ip-ranges.json` | IP 範囲の取得元（テストでは `file://` を指定） |
 | `TRIAGE_NO_CAFFEINATE` | なし | 1 にすると、macOS で `caffeinate` を使いません |
-| `USAGE_WRITE_MAX` | 2000 | 利用系の検索で、変更系のイベントをまとめて取得する上限（件）。超えたリージョンはイベント名ごとに検索します |
+| `USAGE_WRITE_MAX` | 10000 | 利用系の検索で、変更系のイベントをまとめて取得する上限（件）。超えたリージョンはイベント名ごとに検索します |
 
 このスクリプトによる API 呼び出しは、対応する AWS CLI であれば、CloudTrail の User-Agent に `app/aws-credential-exposure-triage` が付きます（`AWS_SDK_UA_APP_ID`）。レポートでは、この印がある呼び出し（以前の実行を含む）を集計から外し、件数を 8.2 章に記載します。
 
