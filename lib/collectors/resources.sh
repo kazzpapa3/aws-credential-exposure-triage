@@ -51,7 +51,7 @@ collect_resources() {
 
   if aws_call ecs "$tmp" ecs list-clusters --region "$region"; then
     # describe-clusters は 1 回 100 件までのため、100 件ずつに分けて取得する
-    jq -r '.clusterArns | if length == 0 then empty else [_nwise(100) | join(" ")] | .[] end' "$tmp" > "$d/.ecs.chunks.$region"
+    jq -r '.clusterArns | if length == 0 then empty else . as $a | range(0; length; 100) | $a[.:(. + 100)] | join(" ") end' "$tmp" > "$d/.ecs.chunks.$region"
     echo '[]' > "$d/$region.ecs.json"
     ecs_ok=1
     while IFS= read -r arns; do
